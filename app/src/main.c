@@ -1,38 +1,65 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
-LOG_MODULE_REGISTER(sync_mutex, LOG_LEVEL_INF);
+LOG_MODULE_REGISTER(deferred_work, LOG_LEVEL_INF);
 
 #define STACK_SIZE 1024
-#define ITERATIONS 1000
+#define DEBOUNCE_MS 20
 
-static volatile int shared_counter = 0;
-K_MUTEX_DEFINE(counter_mutex);
+K_SEM_DEFINE(sensor_sem, 0, 1);
 
-void worker_fn(void *p1, void *p2, void *p3)
+static uint32_t queued_events = 0;
+static uint32_t handler_runs = 0;
+
+static void sensor_work_handler(struct k_work *work)
 {
-	const char *name = (const char *)p1;
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
 
-	for (int i = 0; i < ITERATIONS; i++) {
-		k_mutex_lock(&counter_mutex, K_FOREVER);
-		int temp = shared_counter;
-		k_busy_wait(1);
-		shared_counter = temp + 1;
-		k_mutex_unlock(&counter_mutex);
+	ARG_UNUSED(dwork);
+	handler_runs++;
+	LOG_INF("WORK handler run #%u (debounced %u event(s))",
+		handler_runs, queued_events);
+	queued_events = 0;
+}
+
+K_WORK_DELAYABLE_DEFINE(sensor_dwork, sensor_work_handler);
+
+static void simulate_burst_5_events(void)
+{
+	for (int i = 0; i < 5; i++) {
+		queued_events++;
+		k_sem_give(&sensor_sem);
+		k_work_reschedule(&sensor_dwork, K_MSEC(DEBOUNCE_MS));
+		k_busy_wait(2000);
 	}
-
-	LOG_INF("%s finished (current counter = %d)", name, shared_counter);
 }
 
-K_THREAD_DEFINE(thread_a, STACK_SIZE, worker_fn, "Thread A", NULL, NULL, 5, 0, 0);
-K_THREAD_DEFINE(thread_b, STACK_SIZE, worker_fn, "Thread B", NULL, NULL, 5, 0, 0);
-
-int main(void)
+void sensor_sim_fn(void *p1, void *p2, void *p3)
 {
-	k_thread_join(thread_a, K_FOREVER);
-	k_thread_join(thread_b, K_FOREVER);
+	bool first_cycle = true;
 
-	LOG_INF("Expected: %d | Actual (MUTEX PROTECTED): %d",
-		ITERATIONS * 2, shared_counter);
-	return 0;
+	while (1) {
+		k_sleep(K_MSEC(100));
+
+		if (first_cycle) {
+			first_cycle = false;
+			LOG_INF("Simulating burst of 5 events within ~8 ms (< %d ms debounce)",
+				DEBOUNCE_MS);
+			simulate_burst_5_events();
+		} else {
+			queued_events++;
+			k_sem_give(&sensor_sem);
+			k_work_reschedule(&sensor_dwork, K_MSEC(DEBOUNCE_MS));
+		}
+	}
 }
+
+void event_dispatcher_fn(void *p1, void *p2, void *p3)
+{
+	while (1) {
+		k_sem_take(&sensor_sem, K_FOREVER);
+	}
+}
+
+K_THREAD_DEFINE(sensor_sim_id, STACK_SIZE, sensor_sim_fn, NULL, NULL, NULL, 4, 0, 0);
+K_THREAD_DEFINE(dispatcher_id, STACK_SIZE, event_dispatcher_fn, NULL, NULL, NULL, 5, 0, 0);
