@@ -1,1 +1,10 @@
+mainmenu "Sync Mutex Application"
+
+config USE_MUTEX
+	bool "Protect shared_counter with k_mutex"
+	default y
+	help
+	  Enable k_mutex protection around the read-modify-write of
+	  shared_counter. Disable to demonstrate lost updates.
+
 source "Kconfig.zephyr"
